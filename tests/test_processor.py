@@ -1,4 +1,5 @@
 import json
+import sys
 import threading
 import time
 from pathlib import Path
@@ -70,6 +71,23 @@ def test_unreadable_subfolder_is_skipped(tmp_path, item_folder, monkeypatch):
     assert expand_dropped_folder(tmp_path) == [item_folder]
 
 
+def test_output_folders_are_not_added_as_items(proc, item_folder, fake_provider):
+    item = Item(item_folder, assign_output_dir(proc.settings.resolved_output_dir(), item_folder))
+    proc.process(item, lambda m: None)
+    out_root = proc.settings.resolved_output_dir()
+    assert list_images(item.output_dir)  # 01.jpg... look like an item folder
+    assert expand_dropped_folder(out_root) == []  # the output root dropped to "reopen" items
+    assert expand_dropped_folder(item.output_dir) == []
+    assert expand_dropped_folder(item_folder) == [item_folder]  # the source folder still is an item
+
+
+@pytest.mark.parametrize("source_dir", [5, ["x"], {"a": 1}, "", None])
+def test_folder_with_a_foreign_listing_json_is_still_an_item(item_folder, source_dir):
+    (item_folder / LISTING_JSON).write_text(json.dumps({"source_dir": source_dir}), encoding="utf-8")
+    assert expand_dropped_folder(item_folder) == [item_folder]  # must not raise
+    assert expand_dropped_folder(item_folder.parent) == [item_folder]
+
+
 def test_natural_order_with_superscript_digits(tmp_path):
     for name in ("IMG_3.jpg", "IMG_1²2.jpg"):
         Image.new("RGB", (8, 8)).save(tmp_path / name)
@@ -83,6 +101,14 @@ def test_pick_evenly():
 
 
 def test_full_item_run(proc, item_folder, fake_provider):
+    exif = Image.Exif()  # a phone photo: camera make and GPS position
+    exif[0x010F] = "Phone"
+    exif.get_ifd(0x8825).update({1: "N", 2: (37.0, 58.0, 0.0), 3: "E", 4: (23.0, 43.0, 0.0)})
+    with Image.open(item_folder / "IMG_2.jpg") as im:
+        im.load()
+    im.save(item_folder / "IMG_2.jpg", quality=92, exif=exif)
+    assert Image.open(item_folder / "IMG_2.jpg").getexif().get_ifd(0x8825)
+
     item = Item(item_folder, assign_output_dir(proc.settings.resolved_output_dir(), item_folder), notes="worn once")
     msgs = []
     proc.process(item, msgs.append)
@@ -90,7 +116,9 @@ def test_full_item_run(proc, item_folder, fake_provider):
     outputs = sorted(p.name for p in item.output_dir.glob("*.jpg"))
     assert outputs == ["01.jpg", "02.jpg", "03.jpg"]
     for name in outputs:
-        w, h = Image.open(item.output_dir / name).size
+        with Image.open(item.output_dir / name) as out:
+            w, h = out.size
+            assert "exif" not in out.info and not out.getexif()  # no location data in what gets posted
         assert w / h == pytest.approx(0.8, abs=0.01)
     assert fake_provider.calls == [(2, "worn once", "English")]
     data = json.loads((item.output_dir / LISTING_JSON).read_text(encoding="utf-8"))
@@ -99,10 +127,13 @@ def test_full_item_run(proc, item_folder, fake_provider):
     assert any("Photo 3/3" in m for m in msgs)
 
     # Reopening the same folder restores the result without reprocessing.
+    proc.reprocess_photo(item, 1, uncropped=True)  # "Use full photo" on the second photo
     again = Item(item_folder, assign_output_dir(proc.settings.resolved_output_dir(), item_folder))
     assert again.output_dir == item.output_dir
     assert load_saved(again) and again.status == Status.DONE
     assert again.listing.title == "Red top" and len(again.photos) == 3
+    assert again.notes == "worn once"
+    assert [p.uncropped for p in again.photos] == [False, True, False]
 
 
 def test_uncropped_photo_keeps_full_frame(proc, item_folder, fake_provider):
@@ -128,6 +159,7 @@ def test_cancel(proc, item_folder, fake_provider):
     proc.cancel_event.set()
     proc.process(item, lambda m: None)
     assert item.status == Status.PENDING and item.message == "Stopped"
+    assert not list(item.output_dir.glob("*.jpg"))  # stopped before the first photo, not after the last
 
 
 def test_stop_cancels_the_running_job_but_not_later_ones(proc, item_folder, fake_provider):
@@ -196,6 +228,49 @@ def test_output_dir_name_collision(tmp_path):
     assert assign_output_dir(root, b) == root / "shirt (2)"
     # Nothing written yet, but another item already has the folder.
     assert assign_output_dir(tmp_path / "new", b, taken={tmp_path / "new" / "shirt"}) == tmp_path / "new" / "shirt (2)"
+
+
+def test_result_in_a_numbered_folder_is_found_again(tmp_path):
+    root = tmp_path / "out"
+    a, b = tmp_path / "spring" / "shirt", tmp_path / "summer" / "shirt"
+    a.mkdir(parents=True)
+    b.mkdir(parents=True)
+    taken = {assign_output_dir(root, a)}  # added together with b, but a is never saved
+    saved = assign_output_dir(root, b, taken)
+    assert saved == root / "shirt (2)"
+    saved.mkdir(parents=True)
+    (saved / LISTING_JSON).write_text(json.dumps({"source_dir": str(b.resolve())}))
+    assert assign_output_dir(root, b) == saved  # b added again alone: 'shirt' is free, but its result is in (2)
+    assert assign_output_dir(root, a) == root / "shirt"  # a still gets the plain name
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows folder names ignore case")
+def test_source_folder_renamed_in_case_only_keeps_its_result(tmp_path):
+    root, src = tmp_path / "out", tmp_path / "items" / "Shirt"
+    src.mkdir(parents=True)
+    for folder in (root / "shirt", root / "shirt (2)"):
+        folder.mkdir(parents=True)
+        (folder / "01.jpg").write_bytes(b"x")
+    (root / "shirt" / LISTING_JSON).write_text(json.dumps({"source_dir": str(tmp_path / "other" / "shirt")}))
+    # Saved while the source folder was still called 'shirt'; it has since been renamed to 'Shirt'.
+    (root / "shirt (2)" / LISTING_JSON).write_text(json.dumps({"source_dir": str(src.resolve().parent / "shirt")}))
+    assert assign_output_dir(root, src) == root / "shirt (2)"
+    (root / "shirt (2)" / LISTING_JSON).unlink()
+    (root / "shirt" / LISTING_JSON).write_text(json.dumps({"source_dir": str(src.resolve().parent / "shirt")}))
+    assert assign_output_dir(root, src) == root / "shirt"  # its own plain folder, not a new 'Shirt (2)'
+    # Saved in 'shirt (3)' while '(2)' is free: only the case-blind name search finds it, not the free-name loop.
+    (root / "shirt" / LISTING_JSON).write_text(json.dumps({"source_dir": str(tmp_path / "other" / "shirt")}))
+    (root / "shirt (2)").rename(root / "shirt (3)")
+    (root / "shirt (3)" / LISTING_JSON).write_text(json.dumps({"source_dir": str(src.resolve().parent / "shirt")}))
+    assert assign_output_dir(root, src) == root / "shirt (3)"
+
+
+def test_file_with_the_item_name_in_output_root_is_skipped(tmp_path):
+    root, src = tmp_path / "out", tmp_path / "src" / "shirt"
+    src.mkdir(parents=True)
+    root.mkdir()
+    (root / "shirt").write_text("not a folder")
+    assert assign_output_dir(root, src) == root / "shirt (2)"
 
 
 def test_drive_root_gets_its_own_output_folder(tmp_path):

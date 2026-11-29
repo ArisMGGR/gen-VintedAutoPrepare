@@ -38,17 +38,43 @@ def _saved_source(folder: Path) -> str | None:
     return data.get("source_dir") if data else None
 
 
+def _same_source(saved, source: str) -> bool:
+    """Compared as paths, as _is_output_folder does: on Windows 'Shirt' and 'shirt' are one folder."""
+    return isinstance(saved, str) and bool(saved) and Path(saved) == Path(source)
+
+
 def _belongs_to_other(candidate: Path, source: str) -> bool:
-    return candidate.exists() and any(candidate.iterdir()) and _saved_source(candidate) != source
+    if candidate.exists() and not candidate.is_dir():
+        return True  # a file with the item's name: the folder can't be created there
+    return candidate.exists() and any(candidate.iterdir()) and not _same_source(_saved_source(candidate), source)
+
+
+def _saved_folder_for(root: Path, name: str, source: str, taken: set[Path] | frozenset[Path]) -> Path | None:
+    """An existing '<name>' or '<name> (n)' folder whose listing.json names this source folder."""
+    # IGNORECASE only widens the search; _same_source decides, as paths.
+    pattern = re.compile(re.escape(name) + r"(?: \((\d+)\))?", re.IGNORECASE)
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return None
+    matches = sorted((int(m.group(1) or 1), p) for p in entries if (m := pattern.fullmatch(p.name)))
+    for _, folder in matches:
+        if folder not in taken and folder.is_dir() and _same_source(_saved_source(folder), source):
+            return folder
+    return None
 
 
 def assign_output_dir(root: Path, source_dir: Path, taken: set[Path] | frozenset[Path] = frozenset()) -> Path:
     """<root>/<folder name>, or '<name> (2)' etc. if that belongs to a different source folder.
+    A folder already holding this source's result is reused, even when a lower name is free.
 
     taken: folders already given to other items that may not have been written yet
     (two same-named folders added together must not share one output folder)."""
     source = str(source_dir.resolve())
     name = folder_name(source_dir)
+    saved = _saved_folder_for(root, name, source, taken)
+    if saved is not None:
+        return saved
     candidate, n = root / name, 2
     while candidate in taken or _belongs_to_other(candidate, source):
         candidate = root / f"{name} ({n})"

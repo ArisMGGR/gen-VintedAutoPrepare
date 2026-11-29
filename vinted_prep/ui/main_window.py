@@ -193,7 +193,10 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Added {added} item(s).", 5000)
         else:
             QMessageBox.information(
-                self, "Nothing added", "No new folders with photos were found (already in the list, or no images)."
+                self,
+                "Nothing added",
+                "No new folders with photos were found (already in the list, no images, "
+                "or this app's own output folders, which hold processed photos).",
             )
 
     def _entry(self, item_id: str) -> QListWidgetItem | None:
@@ -359,7 +362,8 @@ class MainWindow(QMainWindow):
             item = self.items.get(item_id)
             if item_id in self.queued:
                 continue  # a job owns the item; stays dirty and is saved once the job is done
-            if item and (item.output_dir / LISTING_JSON).exists():
+            # Notes typed before the first processing are saved too, or they would be lost on quit.
+            if item and ((item.output_dir / LISTING_JSON).exists() or item.notes.strip()):
                 try:
                     save_item(item)
                 except OSError as exc:
@@ -393,12 +397,14 @@ class MainWindow(QMainWindow):
         root = self.settings.resolved_output_dir()
         taken = {i.output_dir for i in self.items.values()}
         for item in self.items.values():
-            if item.id in self.queued or (item.output_dir / LISTING_JSON).exists():
+            has_result = bool(item.photos or item.listing)  # a listing.json with only notes is not a result
+            if item.id in self.queued or (has_result and (item.output_dir / LISTING_JSON).exists()):
                 continue
             taken.discard(item.output_dir)
             item.output_dir = assign_output_dir(root, item.source_dir, taken)
             taken.add(item.output_dir)
-            load_saved(item)  # the new folder may already hold a result for it
+            if not load_saved(item) and item.notes.strip():  # the new folder may already hold a result for it
+                self._mark_dirty(item.id)  # otherwise its notes are saved again, in the new place
             self._refresh_entry(item.id)
         if self.panel.item:
             self.panel.refresh_item()

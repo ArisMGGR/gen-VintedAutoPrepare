@@ -235,6 +235,37 @@ def test_new_output_folder_applies_to_items_not_saved_yet(qapp, tmp_path, monkey
     win.close()
 
 
+def test_notes_typed_before_processing_survive_a_restart(qapp, tmp_path, monkeypatch, item_folder):
+    from vinted_prep.ui import main_window
+
+    class Dialog:  # the user picks another output folder and saves
+        def __init__(self, settings, parent):
+            self.settings = copy.deepcopy(settings)
+            self.settings.output_dir = str(tmp_path / "elsewhere")
+
+        def exec(self):
+            return True
+
+    win = make_window(tmp_path, monkeypatch, FakeProvider())
+    win.add_folders([item_folder])
+    win.panel.notes.setPlainText("worn twice")  # typed, but the item is never processed
+    win.close()
+
+    win = make_window(tmp_path, monkeypatch, FakeProvider())  # the app is opened again
+    win.add_folders([item_folder])
+    item = next(iter(win.items.values()))
+    assert item.notes == "worn twice" and item.status == Status.PENDING
+    assert win.panel.notes.toPlainText() == "worn twice"
+
+    # Notes alone are not a result: the item still follows a change of output folder, and takes them along.
+    monkeypatch.setattr(main_window, "SettingsDialog", Dialog)
+    win.open_settings()
+    assert item.output_dir == tmp_path / "elsewhere" / item_folder.name and item.notes == "worn twice"
+    win.close()
+    saved = json.loads((item.output_dir / "listing.json").read_text(encoding="utf-8"))
+    assert saved["notes"] == "worn twice"
+
+
 def test_choosing_ollama_instead_of_a_gemini_key_processes_at_once(qapp, tmp_path, monkeypatch, item_folder):
     from vinted_prep.ui import main_window
 

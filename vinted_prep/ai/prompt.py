@@ -135,7 +135,8 @@ def _shorten_title(title: str) -> str:
     title = re.sub(r"\s+", " ", title).strip()
     if len(title) <= TITLE_MAX:
         return title
-    cut = title[:TITLE_MAX].rsplit(" ", 1)[0]
+    head = title[: TITLE_MAX + 1]  # one character more: a space there means the last word still fits
+    cut = head.rsplit(" ", 1)[0] if " " in head else title[:TITLE_MAX]
     return cut.rstrip(" ,-–|")
 
 
