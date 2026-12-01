@@ -88,6 +88,15 @@ def test_folder_with_a_foreign_listing_json_is_still_an_item(item_folder, source
     assert expand_dropped_folder(item_folder.parent) == [item_folder]
 
 
+def test_macos_appledouble_files_are_not_photos(proc, item_folder, fake_provider):
+    (item_folder / "._IMG_2.jpg").write_bytes(b"\x00\x05\x16\x07" + b"\x00" * 4092)  # copied from a Mac
+    assert "._IMG_2.jpg" not in [p.name for p in list_images(item_folder)]
+    item = Item(item_folder, proc.settings.resolved_output_dir() / "x")
+    proc.process(item, lambda m: None)
+    assert item.status == Status.DONE, item.message
+    assert len(item.photos) == 3
+
+
 def test_natural_order_with_superscript_digits(tmp_path):
     for name in ("IMG_3.jpg", "IMG_1²2.jpg"):
         Image.new("RGB", (8, 8)).save(tmp_path / name)

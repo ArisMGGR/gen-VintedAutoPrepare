@@ -68,9 +68,11 @@ class OllamaProvider(Provider):
     def list_models(self) -> list[str]:
         try:
             resp = self.http.get(f"{self.base_url}/api/tags", timeout=10)
-            resp.raise_for_status()
         except requests.RequestException as exc:
             raise self._not_running(exc) from None
+        if resp.status_code != 200:  # a server answered, so it is running: say what it said, as analyze does
+            hint = f" (check the Ollama URL in Settings: {self.base_url})" if resp.status_code == 404 else ""
+            raise AIError(f"Ollama error {resp.status_code}: {resp.text[:300]}{hint}")
         names = sorted(m.get("name", "") for m in self._json(resp).get("models", []) if m.get("name"))
         return [n for n in names if self._sees_images(n)]
 

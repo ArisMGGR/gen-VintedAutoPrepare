@@ -106,7 +106,12 @@ def _entries(folder: Path) -> list[Path]:
 
 
 def list_images(folder: Path) -> list[Path]:
-    files = [p for p in _entries(folder) if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS]
+    # '._IMG_1.jpg' files are macOS metadata (AppleDouble) left on USB sticks and shares, not photos.
+    files = [
+        p
+        for p in _entries(folder)
+        if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS and not p.name.startswith("._")
+    ]
     return sorted(files, key=natural_key)
 
 

@@ -21,6 +21,14 @@ if not defined PY (
     goto :fail
 )
 
+REM A venv whose Python was uninstalled still has venv\Scripts\python.exe, but it no longer runs:
+REM recreate it, or every later step (and the shortcut) keeps failing.
+if exist "venv\Scripts\python.exe" (
+    "venv\Scripts\python.exe" -c "pass" >nul 2>&1 || (
+        echo The venv folder no longer works ^(its Python was removed^). Recreating it ...
+        %PY% -m venv --clear venv || goto :fail
+    )
+)
 if not exist "venv\Scripts\python.exe" (
     echo Creating virtual environment in venv ...
     %PY% -m venv venv || goto :fail

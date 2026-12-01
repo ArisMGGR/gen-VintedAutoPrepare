@@ -269,6 +269,11 @@ def test_ollama_errors():
         OllamaProvider("http://x/v1", "m", FakeSession(PageNotFound())).analyze(["A"], "", "Greek")
     assert "ollama pull" not in str(err.value)
 
+    # Refresh (list_models) on the same wrong path: Ollama is running, so don't ask if it is installed.
+    with pytest.raises(AIError, match=r"Ollama error 404.*check the Ollama URL") as err:
+        OllamaProvider("http://x/v1", "m", FakeSession(PageNotFound())).list_models()
+    assert "installed and running" not in str(err.value)
+
 
 def test_ollama_url_of_another_web_server_is_explained():
     class HtmlPage(FakeResponse):  # 200, but some other web app's page, not Ollama's JSON
