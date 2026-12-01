@@ -25,6 +25,16 @@ class OllamaProvider(Provider):
             f"({DOWNLOAD_URL}) [{exc}]"
         )
 
+    def _json(self, resp: requests.Response) -> dict:
+        """The reply as a JSON object; anything else means the URL points at some other web server."""
+        try:
+            data = resp.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            raise AIError(f"The server at {self.base_url} did not answer like Ollama. Check the Ollama URL in Settings.")
+        return data
+
     def analyze(self, images_b64: list[str], notes: str, language: str) -> Listing:
         body = {
             "model": self.model,
@@ -42,24 +52,28 @@ class OllamaProvider(Provider):
             raise self._not_running(exc) from None
         if resp.status_code != 200:
             try:
-                message = str(resp.json().get("error", resp.text))
+                data = resp.json()
             except ValueError:
-                message = resp.text
+                data = None
+            # Ollama's errors are {"error": ...}; another server may send any JSON, or none.
+            message = str(data.get("error", resp.text)) if isinstance(data, dict) else resp.text
             # A missing model is a 404 that names the model; a wrong URL path is a plain 404 page.
             if resp.status_code == 404 and "model" in message.lower():
                 raise AIError(f"Ollama model '{self.model}' is not installed. Run:  ollama pull {self.model}")
             hint = f" (check the Ollama URL in Settings: {self.base_url})" if resp.status_code == 404 else ""
             raise AIError(f"Ollama error {resp.status_code}: {message[:300]}{hint}")
-        text = resp.json().get("message", {}).get("content", "")
+        text = self._json(resp).get("message", {}).get("content", "")
         return parse_listing(text, language)
 
     def list_models(self) -> list[str]:
         try:
             resp = self.http.get(f"{self.base_url}/api/tags", timeout=10)
-            resp.raise_for_status()
         except requests.RequestException as exc:
             raise self._not_running(exc) from None
-        names = sorted(m.get("name", "") for m in resp.json().get("models", []) if m.get("name"))
+        if resp.status_code != 200:  # a server answered, so it is running: say what it said, as analyze does
+            hint = f" (check the Ollama URL in Settings: {self.base_url})" if resp.status_code == 404 else ""
+            raise AIError(f"Ollama error {resp.status_code}: {resp.text[:300]}{hint}")
+        names = sorted(m.get("name", "") for m in self._json(resp).get("models", []) if m.get("name"))
         return [n for n in names if self._sees_images(n)]
 
     def _sees_images(self, model: str) -> bool:

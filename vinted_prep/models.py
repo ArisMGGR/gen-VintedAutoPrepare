@@ -106,14 +106,29 @@ def _entries(folder: Path) -> list[Path]:
 
 
 def list_images(folder: Path) -> list[Path]:
-    files = [p for p in _entries(folder) if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS]
+    # '._IMG_1.jpg' files are macOS metadata (AppleDouble) left on USB sticks and shares, not photos.
+    files = [
+        p
+        for p in _entries(folder)
+        if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS and not p.name.startswith("._")
+    ]
     return sorted(files, key=natural_key)
+
+
+def _is_output_folder(folder: Path) -> bool:
+    """True for a folder this app wrote results to (its listing.json names another source folder)."""
+    from vinted_prep.export import _saved_source  # here, not at the top: export imports this module
+
+    source = _saved_source(folder)
+    # A hand-edited or foreign listing.json may hold anything here: only a real path counts.
+    return isinstance(source, str) and bool(source) and Path(source) != folder.resolve()
 
 
 def expand_dropped_folder(folder: Path) -> list[Path]:
     """One folder = one item. If a folder holds no photos but its subfolders do,
-    treat each subfolder as an item (so a parent folder can be dropped too)."""
+    treat each subfolder as an item (so a parent folder can be dropped too).
+    Our own output folders are never items: their photos are already processed."""
     if list_images(folder):
-        return [folder]
+        return [] if _is_output_folder(folder) else [folder]
     subs = sorted((p for p in _entries(folder) if p.is_dir()), key=natural_key)
-    return [s for s in subs if list_images(s)]
+    return [s for s in subs if list_images(s) and not _is_output_folder(s)]

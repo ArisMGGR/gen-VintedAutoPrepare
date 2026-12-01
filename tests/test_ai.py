@@ -50,6 +50,12 @@ def test_parse_long_title_is_cut_on_a_word():
     assert title == " ".join(["Lovely"] * 8)  # no half word ("Love") at the end
 
 
+def test_parse_long_title_keeps_a_last_word_that_fits():
+    data = dict(GOOD, title="Zara black satin midi dress with thin straps and side slit M x")
+    title = parse_listing(json.dumps(data), "English").title  # 62 characters; character 61 is a space
+    assert title == "Zara black satin midi dress with thin straps and side slit M"  # 60: the size is kept
+
+
 @pytest.mark.parametrize("text", ["not json at all", "{broken", json.dumps({"brand": "x"})])
 def test_parse_errors(text):
     with pytest.raises(AIError):
@@ -215,10 +221,16 @@ def test_gemini_list_models_filters_and_sorts():
             {"name": "models/gemini-pro-x", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]},
             {"name": "models/gemini-flash-latest", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+            # Each of these is kept out by one rule only: the method, the name, the word "embedding".
+            {"name": "models/gemini-live-x", "supportedGenerationMethods": ["bidiGenerateContent"]},
+            {"name": "models/gemma-3-27b-it", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-embedding-x", "supportedGenerationMethods": ["generateContent"]},
         ]
     }
     models = GeminiProvider("K", "m", FakeSession(FakeResponse(200, payload))).list_models()
-    assert models == ["gemini-flash-latest", "gemini-pro-x"]
+    # Flash models first, "latest" aliases before pinned versions (plain A-Z would put 2.5 first).
+    assert models == ["gemini-flash-latest", "gemini-2.5-flash", "gemini-pro-x"]
 
 
 def test_ollama_request_and_response():
@@ -256,6 +268,32 @@ def test_ollama_errors():
     with pytest.raises(AIError, match=r"check the Ollama URL") as err:
         OllamaProvider("http://x/v1", "m", FakeSession(PageNotFound())).analyze(["A"], "", "Greek")
     assert "ollama pull" not in str(err.value)
+
+    # Refresh (list_models) on the same wrong path: Ollama is running, so don't ask if it is installed.
+    with pytest.raises(AIError, match=r"Ollama error 404.*check the Ollama URL") as err:
+        OllamaProvider("http://x/v1", "m", FakeSession(PageNotFound())).list_models()
+    assert "installed and running" not in str(err.value)
+
+
+def test_ollama_url_of_another_web_server_is_explained():
+    class HtmlPage(FakeResponse):  # 200, but some other web app's page, not Ollama's JSON
+        def __init__(self):
+            super().__init__(200, None)
+            self.text = "<html>other app</html>"
+
+        def json(self):
+            raise ValueError("not JSON")
+
+    for call in (lambda p: p.list_models(), lambda p: p.analyze(["A"], "", "Greek")):
+        with pytest.raises(AIError, match="Check the Ollama URL"):
+            call(OllamaProvider("http://x:3000", "m", FakeSession(HtmlPage())))
+
+
+@pytest.mark.parametrize("status, payload", [(500, ["x"]), (502, "Bad Gateway"), (404, ["not", "found"])])
+def test_ollama_error_reply_that_is_not_a_json_object(status, payload):
+    session = FakeSession(FakeResponse(status, payload))  # e.g. a proxy or another web app answering
+    with pytest.raises(AIError, match=f"Ollama error {status}"):
+        OllamaProvider("http://x:3000", "m", session).analyze(["A"], "", "Greek")
 
 
 def test_ollama_list_models_keeps_only_vision_models():

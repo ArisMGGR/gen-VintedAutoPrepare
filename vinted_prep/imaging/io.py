@@ -39,6 +39,8 @@ def load_rgb(path: Path) -> np.ndarray:
             im = im.convert("RGBA")
             bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
             im = Image.alpha_composite(bg, im)
+        if im.mode == "I" or im.mode.startswith("I;16"):  # 16-bit grey: convert() would clip it to white
+            im = Image.fromarray(np.rint(np.asarray(im, np.float64) / 257).clip(0, 255).astype(np.uint8))
         if im.mode not in ("RGB", "CMYK"):
             im = im.convert("RGB")
         return np.asarray(_to_srgb(im, icc)).copy()

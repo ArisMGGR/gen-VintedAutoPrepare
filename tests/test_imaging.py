@@ -30,6 +30,7 @@ def test_crop_is_4_5_centered_and_contains_item():
     assert (box[0] + box[2]) / 2 == pytest.approx(600, abs=1)
     assert (box[1] + box[3]) / 2 == pytest.approx(450, abs=1)
     assert box[0] >= 0 and box[1] >= 0 and box[2] <= 1200 and box[3] <= 900
+    assert box[3] - box[1] == pytest.approx(300 + 2 * 0.08 * 300, abs=1)  # 8% of the item's longer side, each side
 
 
 def test_crop_near_edge_slides_inside_photo_without_cutting_item():
@@ -46,16 +47,19 @@ def test_crop_shrinks_margin_before_padding():
     box = compute_crop_box(bbox, 1200, 900, margin=0.08)
     assert box[1] >= 0 and box[3] <= 900
     assert _contains(box, bbox)
+    assert (box[1], box[3]) == (0, 900)  # the margin shrank to what the photo has; it wasn't dropped
 
 
 def test_wide_item_in_landscape_photo_gets_padded_not_cut():
-    img = np.full((600, 1000, 3), 200, np.uint8)
+    img = np.random.default_rng(0).integers(0, 256, (600, 1000, 3), dtype=np.uint8)
     bbox = (0, 100, 1000, 500)
     box = compute_crop_box(bbox, 1000, 600)
     assert _contains(box, bbox)
     out = apply_crop(img, box)
     assert out.shape[1] / out.shape[0] == pytest.approx(VINTED_ASPECT, abs=0.01)
     assert out.shape[:2] == (box[3] - box[1], box[2] - box[0])
+    assert box[1] < 0 and box[3] > 600  # taller than the photo: padded above and below
+    assert np.array_equal(out[-box[1] : -box[1] + 600, -box[0] : -box[0] + 1000], img)  # the photo itself is intact
 
 
 def test_no_detection_falls_back_to_centered_4_5():
@@ -187,6 +191,13 @@ def test_display_p3_photo_is_converted_to_srgb(tmp_path):
     r, g, b = load_rgb(tmp_path / "p3.png")[0, 0].astype(int)
     assert r > 210 and g < 50  # the same numbers mean a more saturated red in P3
     assert load_rgb(tmp_path / "plain.png")[0, 0].tolist() == [200, 60, 60]  # untagged: unchanged
+
+
+@pytest.mark.parametrize("ext", ["png", "tif"])
+def test_16_bit_grey_photo_is_scaled_not_clipped(tmp_path, ext):
+    path = tmp_path / f"grey16.{ext}"
+    cv2.imwrite(str(path), np.full((8, 8), 30000, np.uint16))  # mid grey on a 0..65535 scale
+    assert load_rgb(path)[0, 0].tolist() == [117, 117, 117]  # 30000 / 257, not clipped to 255
 
 
 def test_tilt_found_in_dim_low_contrast_photo():
